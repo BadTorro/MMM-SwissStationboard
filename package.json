@@ -1,7 +1,7 @@
 {
   "name": "MMM-SwissStationboard",
   "version": "1.0.0",
-  "description": "A MagicMirror Module to display the next departures for your favorite (train) station in Switzerland",
+  "description": "MagicMirror module that shows upcoming Swiss train departures, delays, track changes and destination information from the search.ch stationboard API.",
   "main": "MMM-SwissStationboard.js",
   "author": "vanhoekd",
   "license": "MIT",

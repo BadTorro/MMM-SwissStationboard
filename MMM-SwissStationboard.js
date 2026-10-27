@@ -48,7 +48,7 @@ Module.register("MMM-SwissStationboard",{
 		// Update DOM seperatly and not only on schedule Update
 		var self = this;
 		setInterval(function() {
-			self.updateDom(this.config.animationSpeed);
+			self.updateDom(self.config.animationSpeed);
 		}, this.config.domRefresh);
 
 		this.updateTimer = null;
