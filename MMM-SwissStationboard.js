@@ -1,84 +1,111 @@
-/* global Module */
+/* global Module, Log, moment, config */
 
 /* Magic Mirror
  * Module: MMM-SwissStationboard
  *
  * By vanhoekd
- * based on MMM-SwissCommute  by nixnuex
+ * based on MMM-SwissCommute by nixnuex
  *
  * MIT Licensed.
  */
 
-Module.register("MMM-SwissStationboard",{
+Module.register("MMM-SwissStationboard", {
 	// Define module defaults
 	defaults: {
-		updateInterval: 2 * 60 * 1000, // Update every 2 minutes. Note: search.ch API limit is 1000 requests per day
+		updateInterval: 2 * 60 * 1000, // Update every 2 minutes. transport.opendata.ch has no fixed limit but throttles clients that poll every few seconds.
+		retryDelay: 30 * 1000, // Retry after 30 seconds if the first load fails.
 		animationSpeed: 2000,
 		fade: true,
 		fadePoint: 0.25, // Start on 1/4th of the list.
-        initialLoadDelay: 0, // start delay seconds.
+		initialLoadDelay: 0, // Start delay in milliseconds.
 
-        domRefresh: 1000 * 30, // Refresh Dom each 30 s
-		
-        apiBase: 'https://fahrplan.search.ch/api/stationboard.json',
-        stop: '',
-		maximumEntries: 5, // Total Maximum Entries
-        minWalkingTime: -1,
-        hideTrackInfo: 0,
-	hideNotReachable: 0,
-                
-//		titleReplace: {
-//			"Zeittabelle ": ""
-//		}
+		domRefresh: 30 * 1000, // Refresh the DOM every 30 s.
+
+		apiBase: "https://transport.opendata.ch/v1/stationboard",
+		stop: "",
+		maximumEntries: 5, // Total maximum entries
+		minWalkingTime: -1,
+		hideTrackInfo: 0,
+		hideNotReachable: 0
 	},
-	
+
+	// Departures fetched in addition to maximumEntries, so that enough remain after
+	// hiding departures that cannot be reached.
+	extraEntries: 30,
+
+	// When hiding unreachable departures, start the request this many minutes before
+	// the walking time, so that delayed departures are still included.
+	delayMargin: 10,
+
 	requiresVersion: "2.1.0", // Required version of MagicMirror
 
 	// Define start sequence.
-	start: function() {
+	start: function () {
 		Log.info("Starting module: " + this.name);
 
 		// Set locale.
 		moment.locale(config.language);
 
-        this.trains = [];
+		this.trains = [];
 		this.loaded = false;
+		this.message = "";
+		this.updateTimer = null;
 		this.scheduleUpdate(this.config.initialLoadDelay);
 
-		// Update DOM seperatly and not only on schedule Update
+		// Update the DOM separately, not only when new data arrives.
 		var self = this;
-		setInterval(function() {
-			self.updateDom(this.config.animationSpeed);
+		setInterval(function () {
+			self.updateDom(self.config.animationSpeed);
 		}, this.config.domRefresh);
+	},
 
-		this.updateTimer = null;
-
-	},   
-	
-	// Define required scripts.
-	getStyles: function() {
+	// Define required styles.
+	getStyles: function () {
 		return ["MMM-SwissStationboard.css", "font-awesome.css"];
 	},
 
 	// Define required scripts.
-	getScripts: function() {
+	getScripts: function () {
 		return ["moment.js"];
-	}, 
-    
+	},
+
+	// Returns true if the departure can no longer be reached within the walking time.
+	isNotReachable: function (train, now) {
+		var minutesLeft = moment(train.departureTimestampRaw).diff(now, "minutes");
+		if (train.delay > 0) {
+			minutesLeft += train.delay;
+		}
+		return minutesLeft < this.config.minWalkingTime;
+	},
+
+	// Returns the Font Awesome icon class for a departure type.
+	getIcon: function (type) {
+		switch (type) {
+			case "bus":
+				return "fa-bus";
+			case "tram":
+				return "fa-subway";
+			case "ship":
+				return "fa-ship";
+			case "cableway":
+				return "fa-cable-car";
+			case "train":
+				return "fa-train";
+			default:
+				return "fa-route";
+		}
+	},
+
 	// Override dom generator.
-	getDom: function() {
+	getDom: function () {
 		var wrapper = document.createElement("div");
 
-		var currentTime = moment();
-		
 		if (!this.config.stop) {
 			wrapper.innerHTML = "Invalid starting point";
 			wrapper.className = "dimmed light small";
 			return wrapper;
 		}
-		
-		
-		
+
 		if (!this.loaded) {
 			wrapper.innerHTML = "Loading trains ...";
 			wrapper.className = "dimmed light small";
@@ -86,217 +113,245 @@ Module.register("MMM-SwissStationboard",{
 		}
 
 		if (this.message) {
-			wrapper.innerHTML = this.message;
+			wrapper.textContent = this.message;
 			wrapper.className = "dimmed light small";
 			return wrapper;
 		}
-		
+
+		var now = moment();
+		var visible = [];
+		for (var i = 0; i < this.trains.length && visible.length < this.config.maximumEntries; i++) {
+			var candidate = this.trains[i];
+			var notReachable = this.isNotReachable(candidate, now);
+			if (notReachable && this.config.hideNotReachable) {
+				continue;
+			}
+			visible.push({ train: candidate, notReachable: notReachable });
+		}
+
 		var table = document.createElement("table");
 		table.className = "small";
-		var displayedConnections = 0;
 
-		for (var t in this.trains) {
-			var trains = this.trains[t];
+		var fadePoint = Math.max(0, this.config.fadePoint);
+		var startingPoint = visible.length * fadePoint;
+		var steps = visible.length - startingPoint;
 
-			var dTime = moment(trains.departureTimestampRaw);
-			var diff = dTime.diff(currentTime, 'minutes');
-			if(this.config.hideNotReachable){
-				if(trains.delay > 0){
-					if (diff + trains.delay < this.config.minWalkingTime ){
-					continue;
-					}
-				} else if (diff < this.config.minWalkingTime ){
-					continue;
-				}
-			}
-			
-			displayedConnections++;
-			if (displayedConnections > this.config.maximumEntries){
-				break;
-			}
+		for (var r = 0; r < visible.length; r++) {
+			var train = visible[r].train;
 			var row = document.createElement("tr");
-			table.appendChild(row);
-			
-			// Time
-			
+			if (visible[r].notReachable) {
+				row.className = "darkgrey";
+			}
 
+			// Time
 			var depCell = document.createElement("td");
 			depCell.className = "align-left departuretime";
-			depCell.innerHTML = trains.departureTimestamp;
-
-			if(trains.delay > 0){
-				if (diff + trains.delay < this.config.minWalkingTime ){
-					row.className = "darkgrey";
-					}
-				} else if (diff < this.config.minWalkingTime ){
-					row.className = "darkgrey";
-				}
-
+			depCell.textContent = train.departureTimestamp;
 			row.appendChild(depCell);
 
 			// Delay
-            var delayCell = document.createElement("td");
-            if(trains.delay > 0) {
-                delayCell.className = "delay red";
-                delayCell.innerHTML = "+" + trains.delay + " min";
-            } else {
-                delayCell.className = "delay red";
-                delayCell.innerHTML = ""; //trains.delay;
-            }
-            row.appendChild(delayCell);
-			
-			// Number
-			var trainNumberCell = document.createElement("td");
-			if (trains.type.localeCompare("bus")==0 || trains.type.localeCompare("post")==0){
-				trainNumberCell.innerHTML = "<i class=\"fa fa-bus\"></i> " + trains.number;
-			} else if(trains.type.localeCompare("tram")==0){
-				trainNumberCell.innerHTML = "<i class=\"fa fa-subway\"></i> " + trains.number;
-			}else if(trains.type.localeCompare("strain")==0 || trains.type.localeCompare("express_train")==0 || trains.type.localeCompare("train")==0){
-				trainNumberCell.innerHTML = "<i class=\"fa fa-train\"></i> " + trains.number;
-			}else{
-				trainNumberCell.innerHTML = "<i class=\"fa fa-rocket\"></i> " + trains.number;
+			var delayCell = document.createElement("td");
+			delayCell.className = "delay";
+			if (train.delay > 0) {
+				delayCell.className = "delay red";
+				delayCell.textContent = "+" + train.delay + " min";
 			}
+			row.appendChild(delayCell);
+
+			// Line
+			var trainNumberCell = document.createElement("td");
 			trainNumberCell.className = "align-left";
+			var icon = document.createElement("i");
+			icon.className = "fa " + this.getIcon(train.type);
+			trainNumberCell.appendChild(icon);
+			trainNumberCell.appendChild(document.createTextNode(" " + train.number));
 			row.appendChild(trainNumberCell);
-			
+
 			// Track
-            if (!this.config.hideTrackInfo) {
-	            var trackCell = document.createElement("td");
-    	        trackCell.innerHTML = trains.track;
-				trackCell.className = "align-right";
-        	    if(trains.trackChange) trackCell.className = "align-right track red";
-            	row.appendChild(trackCell);
-            }
+			if (!this.config.hideTrackInfo) {
+				var trackCell = document.createElement("td");
+				trackCell.textContent = train.track;
+				trackCell.className = train.trackChange ? "align-right track red" : "align-right track";
+				row.appendChild(trackCell);
+			}
 
 			// Direction
 			var trainToCell = document.createElement("td");
-			trainToCell.innerHTML = trains.to;
+			trainToCell.textContent = train.to;
 			trainToCell.className = "align-right trainto";
 			row.appendChild(trainToCell);
 
-			
-            
-            
-
-			if (this.config.fade && this.config.fadePoint < 1) {
-				if (this.config.fadePoint < 0) {
-					this.config.fadePoint = 0;
-				}
-				var startingPoint = this.trains.length * this.config.fadePoint;
-				var steps = this.trains.length - startingPoint;
-				if (t >= startingPoint) {
-					var currentStep = t - startingPoint;
-					row.style.opacity = 1 - (1 / steps * currentStep);
-				}
+			if (this.config.fade && fadePoint < 1 && r >= startingPoint) {
+				var currentStep = r - startingPoint;
+				row.style.opacity = 1 - (1 / steps) * currentStep;
 			}
+
+			table.appendChild(row);
 		}
 
 		return table;
 	},
 
-	/* getData(compliments)
-	 * Calls processData on succesfull response.
+	/* getData()
+	 * Requests the stationboard and calls processData on a successful response.
 	 */
-	getData: function() {
-		var url = this.config.apiBase + this.getParams();
+	getData: function () {
 		var self = this;
-		var retry = true;
-		
+		var url = this.config.apiBase + this.getParams();
 
-		var trainRequest = new XMLHttpRequest();
-		trainRequest.open("GET", url, true);
-		trainRequest.onreadystatechange = function() {
-			if (this.readyState === 4) {
-				if (this.status === 200) {
-					self.processData(JSON.parse(this.response));
-				} else if (this.status === 401) {
-					self.config.station = "";
-					self.updateDom(self.config.animationSpeed);
-
-					Log.error(self.name + ": Incorrect waht so ever...");
-					retry = false;
-				} else {
-					Log.error(self.name + ": Could not load trains.");
+		fetch(url)
+			.then(function (response) {
+				if (!response.ok) {
+					throw new Error("HTTP " + response.status);
 				}
-
-				if (retry) {
-					self.scheduleUpdate((self.loaded) ? -1 : self.config.retryDelay);
-				}
-			}
-		};
-		trainRequest.send();
+				return response.json();
+			})
+			.then(function (data) {
+				self.processData(data);
+			})
+			.catch(function (error) {
+				Log.error(self.name + ": Could not load departures: " + error.message);
+			})
+			.then(function () {
+				self.scheduleUpdate(self.loaded ? undefined : self.config.retryDelay);
+			});
 	},
 
-	/* getParams(compliments)
-	 * Generates an url with api parameters based on the config.
+	/* getParams()
+	 * Generates the url parameters based on the config.
 	 *
 	 * return String - URL params.
 	 */
-	getParams: function() {
-		var params = "?show_delays=1&show_trackchanges=1&show_tracks=1&";
-        params += "stop=" + this.config.stop;
-		if(this.config.hideNotReachable){
-			params += "&limit=" + (this.config.maximumEntries + 50*this.config.minWalkingTime);
-                } else{
-			params += "&limit=" + this.config.maximumEntries;
+	getParams: function () {
+		var params = [
+			"station=" + encodeURIComponent(this.config.stop),
+			"fields[]=station/name",
+			"fields[]=stationboard/stop/departureTimestamp",
+			"fields[]=stationboard/stop/delay",
+			"fields[]=stationboard/stop/platform",
+			"fields[]=stationboard/stop/prognosis/platform",
+			"fields[]=stationboard/category",
+			"fields[]=stationboard/categoryCode",
+			"fields[]=stationboard/number",
+			"fields[]=stationboard/to"
+		];
+
+		var limit = this.config.maximumEntries;
+		if (this.config.hideNotReachable && this.config.minWalkingTime > 0) {
+			// Skip departures that are clearly out of reach, but keep a margin for delays.
+			var offset = this.config.minWalkingTime - this.delayMargin;
+			if (offset > 0) {
+				params.push("datetime=" + encodeURIComponent(moment().add(offset, "minutes").format("YYYY-MM-DD HH:mm")));
+			}
+			limit += this.extraEntries;
 		}
-		return params;
+		params.push("limit=" + limit);
+
+		return "?" + params.join("&");
+	},
+
+	/* getType(connection)
+	 * Maps the API category to one of: train, tram, bus, ship, cableway, other.
+	 */
+	getType: function (connection) {
+		var category = (connection.category || "").toUpperCase();
+		if (["T", "TRAM", "NFT"].indexOf(category) >= 0) {
+			return "tram";
+		}
+		if (["B", "BUS", "NFB", "KB", "EXB", "BN", "BP", "TX"].indexOf(category) >= 0) {
+			return "bus";
+		}
+		if (["BAT", "BAV", "FAE", "SCH"].indexOf(category) >= 0) {
+			return "ship";
+		}
+		if (["FUN", "GB", "PB", "SL", "LB", "ASC"].indexOf(category) >= 0) {
+			return "cableway";
+		}
+
+		switch (connection.categoryCode) {
+			case 0:
+			case 1:
+			case 2:
+			case 3:
+			case 5:
+			case 8:
+				return "train";
+			case 4:
+				return "ship";
+			case 6:
+				return "bus";
+			case 7:
+				return "cableway";
+			case 9:
+				return "tram";
+			default:
+				return "other";
+		}
+	},
+
+	/* getLineName(connection, type)
+	 * Returns the line label, e.g. "S14", "IC 3" for trains and "912" for buses and trams.
+	 */
+	getLineName: function (connection, type) {
+		var category = connection.category || "";
+		var number = (connection.number || "").replace(/^0+(?=\d)/, "");
+		if (type === "bus" || type === "tram" || !category) {
+			return number;
+		}
+		if (number.indexOf(category) === 0) {
+			return number;
+		}
+		var separator = category === "S" || category === "SN" ? "" : " ";
+		return (category + separator + number).trim();
 	},
 
 	/* processData(data)
 	 * Uses the received data to set the various values.
-	 *
-	 *
 	 */
-	processData: function(data) {
+	processData: function (data) {
 		this.trains = [];
 		this.message = "";
-		
-		if ('connections' in data) {
-			for (var i = 0, count = data.connections.length; i < count; i++) {
-				var trains = data.connections[i];
 
-				if("time" in trains && "terminal" in trains) {
-					
-					var conn = {
-						departureTimestampRaw: trains.time,
-						departureTimestamp: moment(trains.time).format("HH:mm"),
-						delay: parseInt(trains.dep_delay),
-						to: trains.terminal.name,
-						number: trains.line,
-						track: trains.track,
-						type: trains.type
-					};
-					
-					if (typeof conn.number == 'undefined'){
-						conn.number = trains.number;
-					}
-					if (typeof conn.track != 'undefined') {
-						conn.trackChange = conn.track.indexOf("!") > 0;
-					}
-					else {
-						conn.track = "";
-						conn.trackChange = 0;
-					}
-								
-					this.trains.push(conn);
+		if (!data || !data.station) {
+			this.message = "Station not found: " + this.config.stop;
+		} else if (!Array.isArray(data.stationboard) || data.stationboard.length === 0) {
+			this.message = "No departures found";
+		} else {
+			for (var i = 0; i < data.stationboard.length; i++) {
+				var connection = data.stationboard[i];
+				var stop = connection.stop;
+				if (!stop || !stop.departureTimestamp) {
+					continue;
 				}
+
+				var departure = moment.unix(stop.departureTimestamp);
+				var plannedTrack = stop.platform || "";
+				var actualTrack = (stop.prognosis && stop.prognosis.platform) || "";
+				var type = this.getType(connection);
+
+				this.trains.push({
+					departureTimestampRaw: departure.valueOf(),
+					departureTimestamp: departure.format("HH:mm"),
+					delay: parseInt(stop.delay, 10) || 0,
+					to: connection.to || "",
+					number: this.getLineName(connection, type),
+					track: actualTrack || plannedTrack,
+					trackChange: actualTrack !== "" && actualTrack !== plannedTrack,
+					type: type
+				});
 			}
 		}
-		else {
-			this.message = data.messages[0];
-		}	
 
 		this.loaded = true;
 		this.updateDom(this.config.animationSpeed);
 	},
 
-	/* scheduleUpdate()
+	/* scheduleUpdate(delay)
 	 * Schedule next update.
 	 *
 	 * argument delay number - Milliseconds before next update. If empty, this.config.updateInterval is used.
 	 */
-	scheduleUpdate: function(delay) {
+	scheduleUpdate: function (delay) {
 		var nextLoad = this.config.updateInterval;
 		if (typeof delay !== "undefined" && delay >= 0) {
 			nextLoad = delay;
@@ -304,8 +359,8 @@ Module.register("MMM-SwissStationboard",{
 
 		var self = this;
 		clearTimeout(this.updateTimer);
-		this.updateTimer = setTimeout(function() {
+		this.updateTimer = setTimeout(function () {
 			self.getData();
 		}, nextLoad);
-	},
+	}
 });
