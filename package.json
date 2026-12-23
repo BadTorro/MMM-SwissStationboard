@@ -1,18 +1,8 @@
 {
   "name": "MMM-SwissStationboard",
-  "version": "1.0.0",
-  "description": "MagicMirror module that shows upcoming Swiss train departures, delays, track changes and destination information from the search.ch stationboard API.",
+  "version": "1.2.0",
+  "description": "MagicMirror module that shows upcoming Swiss public transport departures, delays, platform changes and destinations from the transport.opendata.ch stationboard API.",
   "main": "MMM-SwissStationboard.js",
   "author": "vanhoekd",
-  "license": "MIT",
-  "devDependencies": {
-    "grunt": "latest",
-    "grunt-eslint": "latest",
-    "grunt-jsonlint": "latest",
-    "grunt-markdownlint": "^1.0.13",
-    "grunt-stylelint": "latest",
-    "grunt-yamllint": "latest",
-    "stylelint-config-standard": "latest",
-    "time-grunt": "latest"
-  }
+  "license": "MIT"
 }
